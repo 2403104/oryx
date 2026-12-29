@@ -1,0 +1,1 @@
+# Property tests: random drop and reorder patterns; output must be exactly 1..N, in order, no duplicates.

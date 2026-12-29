@@ -1,0 +1,2 @@
+# systemd service: runs the driver and gives the network card back to Linux when it stops,
+# even after a crash.
