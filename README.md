@@ -35,6 +35,8 @@ Implementation.
 The reliability protocol.
 
 - `header.hpp`: 32-byte wire header, message types, encode and decode
+- `sender.hpp`: publisher side; numbers the messages, sends them on lines A and B, and sends heartbeats
+- `receiver.hpp`: subscriber side; takes the packets of both lines and finds the missing numbers
 - `term_buffer.cpp`: publisher's copy of sent messages, kept for retransmission
 - `arbitrator.cpp`: merges lines A and B, removing duplicates and restoring order
 - `gap_tracker.cpp`: tracks missing sequence ranges as intervals

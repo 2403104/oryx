@@ -580,6 +580,8 @@ oryx/
   src/
     transport/
       header.hpp           wire header, encode and decode
+      sender.hpp           publisher side: numbers, both lines, heartbeats
+      receiver.hpp         subscriber side: both lines, missing numbers
       term_buffer.cpp      sent packets and their index
       arbitrator.cpp       duplicate removal and ordering
       gap_tracker.cpp      intervals of missing numbers

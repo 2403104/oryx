@@ -26,12 +26,19 @@ namespace oryx::net {
   // Byte order: networks send the number 0x1234 as 12 34, but our CPU stores it as 34 12.
   // rte_cpu_to_be_* and rte_be_to_cpu_* convert between the two.
 
-  // Every multicast group has a fixed Ethernet address: 01:00:5e + the low 23 bits of the group.
+  /// @brief Calculates the Ethernet address of a multicast group: 01:00:5e + the low 23 bits of the group.
+  /// @param group (std::uint32_t) The group as a normal number: 239.1.1.1 is 0xEF010101.
+  /// @return (Mac) The Ethernet address: 239.1.1.1 gives 01:00:5e:01:01:01.
+  /// @note 32 groups share one Ethernet address, so the receiver must check the IP address too.
   inline Mac group_mac(std::uint32_t group) {
     return {0x01, 0x00, 0x5e, static_cast<std::uint8_t>((group >> 16) & 0x7f), static_cast<std::uint8_t>(group >> 8), static_cast<std::uint8_t>(group)};
   }
 
-  // Writes the Ethernet header. type says what comes after it: IPv4 or ARP.
+  /// @brief Writes the Ethernet header at the start of a frame.
+  /// @param frame (std::byte*) Where to write it. Needs room for kEthernet (14) bytes.
+  /// @param to (const Mac&) Ethernet address of the receiver.
+  /// @param from (const Mac&) Ethernet address of the sender.
+  /// @param type (std::uint16_t) What comes after this header: RTE_ETHER_TYPE_IPV4 or RTE_ETHER_TYPE_ARP.
   inline void write_ethernet(std::byte* frame, const Mac& to, const Mac& from, std::uint16_t type) {
     rte_ether_hdr eth{};
     std::memcpy(&eth.dst_addr, to.data(), to.size());
@@ -47,8 +54,16 @@ namespace oryx::net {
   |    14    |   20   |   8   |   32   |    0 to 1440    |   4   |
   +----------+--------+-------+--------+-----------------+-------+
   */
-  // Writes a complete frame around payload (Oryx + Message) and returns its size.
-  // The payload can have at most kMaxPacket bytes. The card adds the FCS, not us.
+
+  /// @brief Writes a complete frame: the Ethernet, IPv4 and UDP headers, and then the payload.
+  /// It also calculates both checksums.
+  /// @param frame (std::byte*) Where to write the frame. Needs room for the payload + 42 bytes.
+  /// @param from (const Peer&) The sender, which is us.
+  /// @param to (const Peer&) The receiver: a multicast group or one machine.
+  /// @param payload (std::span of const bytes) What to send: Oryx + Message, at most kMaxPacket (1472) bytes.
+  /// @return (std::size_t) The size of the frame in bytes: the payload + 42.
+  /// @note The size does not include the FCS, because the card adds it, not us.
+  /// @warning The size of the payload is not checked here. DpdkBackend::reply() checks it.
   inline std::size_t write_udp(std::byte* frame, const Peer& from, const Peer& to, std::span<const std::byte> payload) {
     write_ethernet(frame, to.mac, from.mac, RTE_ETHER_TYPE_IPV4);
 
@@ -77,16 +92,19 @@ namespace oryx::net {
     return kEthernet + kIpv4 + kUdp + payload.size();
   }
 
-  // A received UDP packet, split into its parts.
+  /// @brief A received UDP packet, split into its parts.
   struct UdpFrame {
     Peer from; // who sent it
     std::uint32_t to_ip; // a multicast group or our own IP
-    std::uint16_t to_port;
+    std::uint16_t to_port; // port of the group, or our control port
     std::span<const std::byte> payload; // points into the frame, not a copy
   };
 
-  // Returns the UDP packet from a frame, or nullopt if it is something else or damaged.
-  // Optional returns either the UdpFrame or std::nullopt (nothing).
+  /// @brief Reads the UDP packet inside a received frame, after checking its sizes and checksums.
+  /// @param frame (std::span of const bytes) The whole frame, starting with the Ethernet header.
+  /// @return (std::optional of UdpFrame) The packet, or std::nullopt (nothing) if the frame is
+  /// something else, only a piece of a bigger packet, or damaged.
+  /// @note The payload in the result points into frame, so use it only while frame still exists.
   inline std::optional<UdpFrame> read_udp(std::span<const std::byte> frame) {
     if(frame.size() < kEthernet + kIpv4 + kUdp) return std::nullopt; // too short
     const std::byte* const udp_start = frame.data() + kEthernet + kIpv4;
@@ -128,8 +146,13 @@ namespace oryx::net {
   frame:  | Ethernet header (14) | ARP message (28) |
                 copy to eth           copy to arp
   */
-  // ARP is the question "who has this IP address?". If a frame asks for ours, this writes
-  // the answer (kMinFrame bytes) and returns its size. Otherwise it returns 0.
+
+  /// @brief Answers the ARP question "who has this IP address?" if the question is about ours.
+  /// @param frame (std::span of const bytes) The received frame. It can be anything, not only ARP.
+  /// @param us (const Peer&) Our own machine. Only ip and mac are used.
+  /// @param answer (std::byte*) Where to write the answer. Needs room for kMinFrame (60) bytes.
+  /// @return (std::size_t) The size of the answer (60), or 0 if there is nothing to answer.
+  /// @note ARP = Address Resolution Protocol. It finds the Ethernet address of an IP address.
   inline std::size_t answer_arp(std::span<const std::byte> frame, const Peer& us, std::byte* answer) {
     rte_ether_hdr eth;
     rte_arp_hdr arp; // address resolution protocol
@@ -158,9 +181,15 @@ namespace oryx::net {
     return kMinFrame;
   }
 
-  // Writes the IGMP message that joins or leaves both groups and returns its size.
-  // Switches use it to decide which cables get the packets of a group.
-  // IGMP = Internet Group Management Protocol
+  /// @brief Writes the IGMP message that joins or leaves both groups.
+  /// Switches use it to decide which cables get the packets of a group.
+  /// @param frame (std::byte*) Where to write the frame. Needs room for 62 bytes.
+  /// @param us (const Peer&) Our own machine. Only ip and mac are used.
+  /// @param group_a (std::uint32_t) The group of line A as a normal number.
+  /// @param group_b (std::uint32_t) The group of line B as a normal number.
+  /// @param join (bool) true = join both groups, false = leave both groups.
+  /// @return (std::size_t) The size of the frame, which is always 62 bytes.
+  /// @note IGMP = Internet Group Management Protocol.
   inline std::size_t write_igmp(std::byte* frame, const Peer& us, std::uint32_t group_a, std::uint32_t group_b, bool join) {
     constexpr std::uint32_t kReportAddress = RTE_IPV4(224, 0, 0, 22); // where IGMPv3 reports are sent
     write_ethernet(frame, group_mac(kReportAddress), us.mac, RTE_ETHER_TYPE_IPV4);
